@@ -1,0 +1,13 @@
+{
+  "domain": "ha_monitor",
+  "name": "HA Monitor",
+  "version": "0.0.1",
+  "documentation": "https://github.com/arvinsingla/ha-monitor-plugin",
+  "issue_tracker": "https://github.com/arvinsingla/ha-monitor-plugin/issues",
+  "codeowners": ["@arvinsingla"],
+  "config_flow": true,
+  "dependencies": [],
+  "requirements": [],
+  "iot_class": "local_polling",
+  "integration_type": "service"
+}
