@@ -1,8 +1,7 @@
 """Async SaaS client for the ha-monitor integration.
 
 All I/O is outbound and HA-initiated. No requests, no sync network calls,
-no blocking I/O. The actual data path (payload construction, HTTP POST) lands
-in Priority 4; this file is the stub/skeleton wiring.
+no blocking I/O.
 """
 
 from __future__ import annotations
@@ -14,6 +13,8 @@ if TYPE_CHECKING:
     import aiohttp
 
 _LOGGER = logging.getLogger(__name__)
+
+_METRICS_PATH = "/api/v1/metrics"
 
 
 class HaMonitorClient:
@@ -31,24 +32,50 @@ class HaMonitorClient:
         instance_id: str,
     ) -> None:
         self._session = session
-        self._backend_url = backend_url
+        self._backend_url = backend_url.rstrip("/")
         self._api_key = api_key
         self._instance_id = instance_id
 
     async def async_push_data(self, payload: dict | None = None) -> None:
-        """Push a data payload to the backend.
+        """Push a data payload to the backend via HTTP POST.
 
-        Stub — no live HTTP in this task (Priority 4). Logs so tests can
-        verify the method is reached.
+        On non-2xx responses: logs a warning and returns cleanly — a down
+        backend must never degrade Home Assistant.
         """
-        _LOGGER.debug(
-            "async_push_data called (stub) for instance %s", self._instance_id
-        )
+        if payload is None:
+            payload = {}
+
+        url = f"{self._backend_url}{_METRICS_PATH}"
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+
+        try:
+            async with self._session.post(url, json=payload, headers=headers) as resp:
+                if resp.status < 200 or resp.status >= 300:
+                    _LOGGER.warning(
+                        "ha-monitor backend returned non-2xx status %s for instance %s",
+                        resp.status,
+                        self._instance_id,
+                    )
+                else:
+                    _LOGGER.debug(
+                        "async_push_data succeeded (HTTP %s) for instance %s",
+                        resp.status,
+                        self._instance_id,
+                    )
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.warning(
+                "async_push_data failed for instance %s: %s",
+                self._instance_id,
+                exc,
+            )
 
     async def async_get_commands(self) -> list:
         """Retrieve pending commands from the backend.
 
-        Stub — returns an empty list until the data path lands in Priority 4.
+        Stub — returns an empty list until the commands path is implemented.
         """
         _LOGGER.debug(
             "async_get_commands called (stub) for instance %s", self._instance_id
