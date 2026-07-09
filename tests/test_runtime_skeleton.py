@@ -90,7 +90,12 @@ class TestHaMonitorCoordinator:
         from custom_components.ha_monitor.coordinator import HaMonitorCoordinator
 
         mock_hass = MagicMock()
+        mock_hass.states.async_all.return_value = []
+        # Use real dicts so .get() returns proper defaults instead of MagicMock
+        # objects (which would be truthy and accidentally enable data categories).
         mock_entry = MagicMock()
+        mock_entry.options = {}
+        mock_entry.data = {"instance_id": str(uuid.uuid4())}
         mock_client = MagicMock()
         mock_client.async_push_data = AsyncMock(return_value=None)
 
@@ -114,8 +119,22 @@ class TestHaMonitorCoordinator:
 
     @pytest.mark.asyncio
     async def test_async_update_data_calls_client(self):
-        """_async_update_data delegates to client.async_push_data."""
-        coord, mock_client = self._make_coordinator()
+        """_async_update_data delegates to client.async_push_data when metrics enabled."""
+        from custom_components.ha_monitor.const import CONF_ENABLE_METRICS
+        from custom_components.ha_monitor.coordinator import HaMonitorCoordinator
+
+        mock_hass = MagicMock()
+        mock_hass.states.async_all.return_value = []
+        mock_entry = MagicMock()
+        mock_entry.options = {CONF_ENABLE_METRICS: True}
+        mock_entry.data = {"instance_id": str(uuid.uuid4())}
+        mock_client = MagicMock()
+        mock_client.async_push_data = AsyncMock(return_value=None)
+        mock_client.async_push_logs = AsyncMock(return_value=None)
+
+        coord = HaMonitorCoordinator(
+            hass=mock_hass, entry=mock_entry, client=mock_client
+        )
         result = await coord._async_update_data()
         mock_client.async_push_data.assert_called_once()
         assert result == {}

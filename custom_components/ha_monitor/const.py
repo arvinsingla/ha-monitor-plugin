@@ -29,3 +29,16 @@ DEFAULT_ENABLE_METRICS = False
 DEFAULT_ENABLE_LOGS = False
 DEFAULT_ENABLE_INTEGRATIONS = False
 DEFAULT_ENABLE_COMMANDS = False
+
+# Minimum log level for forwarded log lines.
+# Only lines at or above this severity are forwarded; lower-severity lines are
+# dropped before batching.  Continuation lines (stack traces etc.) inherit the
+# level of the preceding parsed line and are kept/dropped accordingly.
+#
+# Standard level names match Python's logging module: DEBUG, INFO, WARNING,
+# ERROR, CRITICAL.  HA uses the same names in its log output.
+CONF_LOG_LEVEL = "log_level"
+DEFAULT_LOG_LEVEL = "WARNING"
+
+# Ordered list of standard log levels (ascending severity).
+LOG_LEVEL_OPTIONS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]

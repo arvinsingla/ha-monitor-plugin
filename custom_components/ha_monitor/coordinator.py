@@ -15,8 +15,12 @@ from datetime import datetime, timezone, timedelta
 from typing import TYPE_CHECKING
 
 from .const import (
+    CONF_ENABLE_LOGS,
     CONF_ENABLE_METRICS,
+    CONF_LOG_LEVEL,
+    DEFAULT_ENABLE_LOGS,
     DEFAULT_ENABLE_METRICS,
+    DEFAULT_LOG_LEVEL,
     DEFAULT_SCAN_INTERVAL,
 )
 
@@ -25,6 +29,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .client import HaMonitorClient
+    from .log_collector import LogCollector
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -84,6 +89,7 @@ class HaMonitorCoordinator:
         hass: HomeAssistant,
         entry: ConfigEntry,
         client: HaMonitorClient,
+        log_collector: LogCollector | None = None,
     ) -> None:
         # Import the HA base class here so tests can inject a lightweight mock
         # without needing a real HA install.
@@ -104,6 +110,10 @@ class HaMonitorCoordinator:
         self.entry = entry
         self.client = client
 
+        # Lazily constructed on first use if not injected (allows tests to
+        # inject a mock without importing the real LogCollector).
+        self._log_collector: LogCollector | None = log_collector
+
     def _metrics_enabled(self) -> bool:
         """Return True if the metrics privacy toggle is on."""
         # Check options first (user may have changed settings after initial setup),
@@ -115,26 +125,80 @@ class HaMonitorCoordinator:
             )
         )
 
-    async def _async_update_data(self) -> dict:
-        """Collect sensor states and push them to the SaaS backend.
+    def _logs_enabled(self) -> bool:
+        """Return True if the log-forwarding privacy toggle is on."""
+        return bool(
+            self.entry.options.get(
+                CONF_ENABLE_LOGS,
+                self.entry.data.get(CONF_ENABLE_LOGS, DEFAULT_ENABLE_LOGS),
+            )
+        )
 
-        Privacy gate: if CONF_ENABLE_METRICS is False, returns {} immediately
-        without reading any states or calling the client.
+    def _min_log_level(self) -> str:
+        """Return the configured minimum log level name (e.g. 'WARNING')."""
+        return str(
+            self.entry.options.get(
+                CONF_LOG_LEVEL,
+                self.entry.data.get(CONF_LOG_LEVEL, DEFAULT_LOG_LEVEL),
+            )
+        )
+
+    def _get_log_collector(self) -> LogCollector:
+        """Return the LogCollector, creating it lazily on first use."""
+        if self._log_collector is None:
+            from .log_collector import LogCollector
+
+            self._log_collector = LogCollector(
+                self.hass, min_log_level=self._min_log_level()
+            )
+        return self._log_collector
+
+    async def _async_update_data(self) -> dict:
+        """Collect sensor states and log entries; push them to the SaaS backend.
+
+        Privacy gates:
+        - If CONF_ENABLE_METRICS is False, skips the metrics push entirely.
+        - If CONF_ENABLE_LOGS is False, skips the log-forwarding push entirely.
+        Each category is independently gated.
         """
+        instance_id = self.entry.data.get("instance_id", "")
+
+        # --- Metrics path ---
         if not self._metrics_enabled():
             _LOGGER.debug(
-                "Metrics disabled for instance %s — skipping push",
-                self.entry.data.get("instance_id", "unknown"),
+                "Metrics disabled for instance %s — skipping metrics push",
+                instance_id,
             )
-            return {}
+        else:
+            metrics = _collect_metrics(self.hass)
+            metrics_payload = {
+                "instance_id": instance_id,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "metrics": metrics,
+            }
+            await self.client.async_push_data(metrics_payload)
 
-        metrics = _collect_metrics(self.hass)
+        # --- Logs path ---
+        if not self._logs_enabled():
+            _LOGGER.debug(
+                "Log forwarding disabled for instance %s — skipping log push",
+                instance_id,
+            )
+        else:
+            collector = self._get_log_collector()
+            lines = await collector.async_collect()
+            if lines:
+                logs_payload = {
+                    "instance_id": instance_id,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "lines": lines,
+                    "line_count": len(lines),
+                }
+                await self.client.async_push_logs(logs_payload)
+            else:
+                _LOGGER.debug(
+                    "No new log lines for instance %s — skipping log push",
+                    instance_id,
+                )
 
-        payload = {
-            "instance_id": self.entry.data.get("instance_id", ""),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "metrics": metrics,
-        }
-
-        await self.client.async_push_data(payload)
         return {}

@@ -28,11 +28,14 @@ from .const import (
     CONF_ENABLE_LOGS,
     CONF_ENABLE_METRICS,
     CONF_INSTANCE_ID,
+    CONF_LOG_LEVEL,
     DEFAULT_ENABLE_COMMANDS,
     DEFAULT_ENABLE_INTEGRATIONS,
     DEFAULT_ENABLE_LOGS,
     DEFAULT_ENABLE_METRICS,
+    DEFAULT_LOG_LEVEL,
     DOMAIN,
+    LOG_LEVEL_OPTIONS,
     NAME,
 )
 
@@ -52,6 +55,9 @@ try:
     from homeassistant import config_entries
     from homeassistant.helpers.selector import (
         BooleanSelector,
+        SelectSelector,
+        SelectSelectorConfig,
+        SelectSelectorMode,
         TextSelector,
         TextSelectorConfig,
         TextSelectorType,
@@ -115,6 +121,19 @@ def _privacy_schema() -> Any:  # -> vol.Schema
     if not _HAS_VOL:
         raise RuntimeError("voluptuous is required to build the schema")
     bool_sel = BooleanSelector() if _HA_AVAILABLE else bool
+    # Dropdown of standard log-level names (ascending severity).  Shown when
+    # the user has enabled log forwarding so they can choose the minimum level
+    # of messages to forward.
+    level_sel = (
+        SelectSelector(
+            SelectSelectorConfig(
+                options=LOG_LEVEL_OPTIONS,
+                mode=SelectSelectorMode.DROPDOWN,
+            )
+        )
+        if _HA_AVAILABLE
+        else str
+    )
     return vol.Schema(
         {
             vol.Optional(
@@ -123,6 +142,9 @@ def _privacy_schema() -> Any:  # -> vol.Schema
             vol.Optional(
                 CONF_ENABLE_LOGS, default=DEFAULT_ENABLE_LOGS
             ): bool_sel,
+            vol.Optional(
+                CONF_LOG_LEVEL, default=DEFAULT_LOG_LEVEL
+            ): level_sel,
             vol.Optional(
                 CONF_ENABLE_INTEGRATIONS, default=DEFAULT_ENABLE_INTEGRATIONS
             ): bool_sel,

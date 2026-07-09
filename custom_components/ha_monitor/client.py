@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 _METRICS_PATH = "/api/v1/metrics"
+_LOGS_PATH = "/api/v1/logs"
 
 
 class HaMonitorClient:
@@ -68,6 +69,42 @@ class HaMonitorClient:
         except Exception as exc:  # noqa: BLE001
             _LOGGER.warning(
                 "async_push_data failed for instance %s: %s",
+                self._instance_id,
+                exc,
+            )
+
+    async def async_push_logs(self, payload: dict | None = None) -> None:
+        """Push a log batch payload to the backend via HTTP POST.
+
+        On non-2xx responses: logs a warning and returns cleanly — a down
+        backend must never degrade Home Assistant.
+        """
+        if payload is None:
+            payload = {}
+
+        url = f"{self._backend_url}{_LOGS_PATH}"
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+
+        try:
+            async with self._session.post(url, json=payload, headers=headers) as resp:
+                if resp.status < 200 or resp.status >= 300:
+                    _LOGGER.warning(
+                        "ha-monitor backend returned non-2xx status %s for logs (instance %s)",
+                        resp.status,
+                        self._instance_id,
+                    )
+                else:
+                    _LOGGER.debug(
+                        "async_push_logs succeeded (HTTP %s) for instance %s",
+                        resp.status,
+                        self._instance_id,
+                    )
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.warning(
+                "async_push_logs failed for instance %s: %s",
                 self._instance_id,
                 exc,
             )
