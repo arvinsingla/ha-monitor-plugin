@@ -85,13 +85,17 @@ def _make_coordinator(
     return coord, mock_client
 
 
-def _make_log_collector(hass=None, log_path: str | None = None):
-    """Return a LogCollector with the given hass and optional log path override."""
+def _make_log_collector(hass=None, log_path: str | None = None, min_log_level: str = "DEBUG"):
+    """Return a LogCollector with the given hass and optional log path override.
+
+    Defaults min_log_level to DEBUG so existing tests receive all lines
+    unchanged (no filtering side-effects on pre-existing tests).
+    """
     from custom_components.ha_monitor.log_collector import LogCollector
 
     if hass is None:
         hass = _make_hass()
-    collector = LogCollector(hass)
+    collector = LogCollector(hass, min_log_level=min_log_level)
     if log_path is not None:
         collector._log_path = Path(log_path)
     return collector
@@ -652,6 +656,339 @@ class TestClientLogsEndpoint:
         assert url_data != url_logs
         assert url_data.endswith("/metrics")
         assert url_logs.endswith("/logs")
+
+
+# ---------------------------------------------------------------------------
+# Log-level parsing tests
+# ---------------------------------------------------------------------------
+
+
+class TestParseLevelFunction:
+    """Unit tests for the _parse_level helper."""
+
+    def test_parses_warning_line(self):
+        """Extracts WARNING from a standard HA log header."""
+        from custom_components.ha_monitor.log_collector import _parse_level
+
+        line = "2026-07-09 12:00:00.123 WARNING (MainThread) [component] message"
+        assert _parse_level(line) == "WARNING"
+
+    def test_parses_error_line(self):
+        from custom_components.ha_monitor.log_collector import _parse_level
+
+        line = "2026-07-09 12:00:01.000 ERROR (MainThread) [homeassistant.core] oops"
+        assert _parse_level(line) == "ERROR"
+
+    def test_parses_critical_line(self):
+        from custom_components.ha_monitor.log_collector import _parse_level
+
+        line = "2026-07-09 12:00:02 CRITICAL (MainThread) [ha] fatal"
+        assert _parse_level(line) == "CRITICAL"
+
+    def test_parses_info_line(self):
+        from custom_components.ha_monitor.log_collector import _parse_level
+
+        line = "2026-07-09 12:00:03.456 INFO (MainThread) [ha.loader] loaded"
+        assert _parse_level(line) == "INFO"
+
+    def test_parses_debug_line(self):
+        from custom_components.ha_monitor.log_collector import _parse_level
+
+        line = "2026-07-09 12:00:04.789 DEBUG (MainThread) [ha.core] verbose"
+        assert _parse_level(line) == "DEBUG"
+
+    def test_continuation_line_returns_none(self):
+        """A stack-trace / indented continuation line has no level token."""
+        from custom_components.ha_monitor.log_collector import _parse_level
+
+        assert _parse_level("  File '/usr/lib/python3/logging/__init__.py', line 42") is None
+        assert _parse_level("Traceback (most recent call last):") is None
+        assert _parse_level("    raise ValueError('bad')") is None
+
+    def test_empty_line_returns_none(self):
+        from custom_components.ha_monitor.log_collector import _parse_level
+
+        assert _parse_level("") is None
+
+    def test_unknown_token_returns_none(self):
+        """A date-prefixed line with an unrecognised token is not a valid header."""
+        from custom_components.ha_monitor.log_collector import _parse_level
+
+        line = "2026-07-09 12:00:00.000 VERBOSE (MainThread) [x] y"
+        assert _parse_level(line) is None
+
+    def test_no_subseconds_is_parsed(self):
+        """Timestamps without fractional seconds are handled."""
+        from custom_components.ha_monitor.log_collector import _parse_level
+
+        line = "2026-07-09 12:00:00 WARNING (MainThread) [x] msg"
+        assert _parse_level(line) == "WARNING"
+
+
+# ---------------------------------------------------------------------------
+# filter_lines_by_level tests
+# ---------------------------------------------------------------------------
+
+
+class TestFilterLinesByLevel:
+    """Tests for the filter_lines_by_level function."""
+
+    # Sample HA-formatted log lines at various severities.
+    _DEBUG = "2026-07-09 12:00:00 DEBUG (MainThread) [ha] verbose"
+    _INFO = "2026-07-09 12:00:01 INFO (MainThread) [ha] info line"
+    _WARNING = "2026-07-09 12:00:02 WARNING (MainThread) [ha] something odd"
+    _ERROR = "2026-07-09 12:00:03 ERROR (MainThread) [ha] failed"
+    _CRITICAL = "2026-07-09 12:00:04 CRITICAL (MainThread) [ha] fatal"
+    _CONTINUATION = "  Traceback (most recent call last):"
+    _CONT2 = "    raise RuntimeError('x')"
+
+    def _filter(self, lines, min_level):
+        from custom_components.ha_monitor.log_collector import filter_lines_by_level
+        return filter_lines_by_level(lines, min_level)
+
+    def test_warning_threshold_drops_debug_and_info(self):
+        lines = [self._DEBUG, self._INFO, self._WARNING, self._ERROR]
+        result = self._filter(lines, "WARNING")
+        assert self._DEBUG not in result
+        assert self._INFO not in result
+        assert self._WARNING in result
+        assert self._ERROR in result
+
+    def test_warning_threshold_keeps_warning_exactly(self):
+        """WARNING line is at the threshold and must be kept."""
+        result = self._filter([self._WARNING], "WARNING")
+        assert result == [self._WARNING]
+
+    def test_error_threshold_drops_warning(self):
+        lines = [self._WARNING, self._ERROR, self._CRITICAL]
+        result = self._filter(lines, "ERROR")
+        assert self._WARNING not in result
+        assert self._ERROR in result
+        assert self._CRITICAL in result
+
+    def test_debug_threshold_keeps_all(self):
+        lines = [self._DEBUG, self._INFO, self._WARNING, self._ERROR, self._CRITICAL]
+        result = self._filter(lines, "DEBUG")
+        assert result == lines
+
+    def test_critical_threshold_drops_all_but_critical(self):
+        lines = [self._DEBUG, self._INFO, self._WARNING, self._ERROR, self._CRITICAL]
+        result = self._filter(lines, "CRITICAL")
+        assert result == [self._CRITICAL]
+
+    def test_continuation_kept_with_parent_above_threshold(self):
+        """Stack trace after an ERROR line is kept when ERROR >= threshold."""
+        lines = [self._ERROR, self._CONTINUATION, self._CONT2]
+        result = self._filter(lines, "WARNING")
+        assert result == lines
+
+    def test_continuation_dropped_with_parent_below_threshold(self):
+        """Stack trace after a DEBUG line is dropped when DEBUG < WARNING."""
+        lines = [self._DEBUG, self._CONTINUATION, self._CONT2]
+        result = self._filter(lines, "WARNING")
+        assert result == []
+
+    def test_continuation_at_start_is_kept(self):
+        """A continuation line with no preceding header is kept (safe default)."""
+        lines = [self._CONTINUATION, self._CONT2]
+        result = self._filter(lines, "WARNING")
+        assert result == lines
+
+    def test_mixed_entries_correct_attribution(self):
+        """Continuation lines follow their own entry's severity, not a later one."""
+        lines = [
+            self._DEBUG,
+            self._CONTINUATION,     # belongs to DEBUG — should be dropped at WARNING
+            self._ERROR,
+            self._CONT2,            # belongs to ERROR — should be kept
+        ]
+        result = self._filter(lines, "WARNING")
+        assert self._DEBUG not in result
+        assert self._CONTINUATION not in result
+        assert self._ERROR in result
+        assert self._CONT2 in result
+
+    def test_empty_list_returns_empty(self):
+        assert self._filter([], "WARNING") == []
+
+    def test_unknown_min_level_keeps_all(self):
+        """An unrecognised min_level (severity 0) keeps every line."""
+        lines = [self._DEBUG, self._INFO, self._WARNING]
+        result = self._filter(lines, "NONEXISTENT")
+        assert result == lines
+
+
+# ---------------------------------------------------------------------------
+# LogCollector level-filtering integration
+# ---------------------------------------------------------------------------
+
+
+class TestLogCollectorLevelFiltering:
+    """Integration tests: LogCollector respects min_log_level end-to-end."""
+
+    _WARNING_LINE = "2026-07-09 12:00:02 WARNING (MainThread) [ha] odd"
+    _INFO_LINE = "2026-07-09 12:00:01 INFO (MainThread) [ha] info"
+    _ERROR_LINE = "2026-07-09 12:00:03 ERROR (MainThread) [ha] err"
+
+    def test_default_level_is_warning(self):
+        """LogCollector default min_log_level is WARNING."""
+        from custom_components.ha_monitor.log_collector import LogCollector
+
+        collector = LogCollector(_make_hass())
+        assert collector._min_log_level == "WARNING"
+
+    def test_filters_below_min_level(self, tmp_path):
+        """INFO lines are dropped when min_log_level=WARNING."""
+        log_file = tmp_path / "home-assistant.log"
+        log_file.write_text(
+            self._INFO_LINE + "\n" + self._WARNING_LINE + "\n", encoding="utf-8"
+        )
+        collector = _make_log_collector(log_path=str(log_file), min_log_level="WARNING")
+        lines = collector._read_new_lines()
+        assert self._INFO_LINE not in lines
+        assert self._WARNING_LINE in lines
+
+    def test_keeps_at_and_above_min_level(self, tmp_path):
+        """WARNING and ERROR are both kept when min_log_level=WARNING."""
+        log_file = tmp_path / "home-assistant.log"
+        log_file.write_text(
+            self._WARNING_LINE + "\n" + self._ERROR_LINE + "\n", encoding="utf-8"
+        )
+        collector = _make_log_collector(log_path=str(log_file), min_log_level="WARNING")
+        lines = collector._read_new_lines()
+        assert self._WARNING_LINE in lines
+        assert self._ERROR_LINE in lines
+
+    def test_debug_level_keeps_all(self, tmp_path):
+        """min_log_level=DEBUG keeps every line."""
+        log_file = tmp_path / "home-assistant.log"
+        log_file.write_text(
+            self._INFO_LINE + "\n" + self._WARNING_LINE + "\n", encoding="utf-8"
+        )
+        collector = _make_log_collector(log_path=str(log_file), min_log_level="DEBUG")
+        lines = collector._read_new_lines()
+        assert self._INFO_LINE in lines
+        assert self._WARNING_LINE in lines
+
+    def test_continuation_kept_with_error_parent(self, tmp_path):
+        """Traceback after ERROR is forwarded when min_log_level=WARNING."""
+        traceback_line = "  File '/ha/core.py', line 42, in run"
+        log_file = tmp_path / "home-assistant.log"
+        log_file.write_text(
+            self._ERROR_LINE + "\n" + traceback_line + "\n", encoding="utf-8"
+        )
+        collector = _make_log_collector(log_path=str(log_file), min_log_level="WARNING")
+        lines = collector._read_new_lines()
+        assert self._ERROR_LINE in lines
+        assert traceback_line in lines
+
+    def test_continuation_dropped_with_debug_parent(self, tmp_path):
+        """Traceback after DEBUG is dropped when min_log_level=WARNING."""
+        traceback_line = "  File '/ha/core.py', line 42, in run"
+        log_file = tmp_path / "home-assistant.log"
+        log_file.write_text(
+            self._INFO_LINE + "\n" + traceback_line + "\n", encoding="utf-8"
+        )
+        collector = _make_log_collector(log_path=str(log_file), min_log_level="WARNING")
+        lines = collector._read_new_lines()
+        assert self._INFO_LINE not in lines
+        assert traceback_line not in lines
+
+    @pytest.mark.asyncio
+    async def test_async_collect_respects_min_level(self, tmp_path):
+        """async_collect propagates level filtering through the executor path."""
+        log_file = tmp_path / "home-assistant.log"
+        log_file.write_text(
+            self._INFO_LINE + "\n" + self._ERROR_LINE + "\n", encoding="utf-8"
+        )
+        hass = _make_hass()
+        collector = _make_log_collector(
+            hass=hass, log_path=str(log_file), min_log_level="ERROR"
+        )
+        lines = await collector.async_collect()
+        assert self._INFO_LINE not in lines
+        assert self._ERROR_LINE in lines
+
+
+# ---------------------------------------------------------------------------
+# Coordinator min_log_level helper
+# ---------------------------------------------------------------------------
+
+
+class TestCoordinatorMinLogLevel:
+    """Tests for the _min_log_level helper and LogCollector construction."""
+
+    def test_default_log_level_is_warning(self):
+        """_min_log_level returns WARNING when the option is absent."""
+        from custom_components.ha_monitor.coordinator import HaMonitorCoordinator
+        from custom_components.ha_monitor.const import DEFAULT_LOG_LEVEL
+
+        hass = _make_hass()
+        entry = MagicMock()
+        entry.options = {}
+        entry.data = {}
+        mock_client = _make_mock_client()
+
+        coord = HaMonitorCoordinator(hass=hass, entry=entry, client=mock_client)
+        assert coord._min_log_level() == DEFAULT_LOG_LEVEL
+        assert coord._min_log_level() == "WARNING"
+
+    def test_log_level_from_options(self):
+        """_min_log_level reads CONF_LOG_LEVEL from entry.options."""
+        from custom_components.ha_monitor.coordinator import HaMonitorCoordinator
+        from custom_components.ha_monitor.const import CONF_LOG_LEVEL
+
+        hass = _make_hass()
+        entry = MagicMock()
+        entry.options = {CONF_LOG_LEVEL: "ERROR"}
+        entry.data = {}
+        mock_client = _make_mock_client()
+
+        coord = HaMonitorCoordinator(hass=hass, entry=entry, client=mock_client)
+        assert coord._min_log_level() == "ERROR"
+
+    def test_log_level_from_data_fallback(self):
+        """_min_log_level falls back to entry.data when options is empty."""
+        from custom_components.ha_monitor.coordinator import HaMonitorCoordinator
+        from custom_components.ha_monitor.const import CONF_LOG_LEVEL
+
+        hass = _make_hass()
+        entry = MagicMock()
+        entry.options = {}
+        entry.data = {CONF_LOG_LEVEL: "DEBUG"}
+        mock_client = _make_mock_client()
+
+        coord = HaMonitorCoordinator(hass=hass, entry=entry, client=mock_client)
+        assert coord._min_log_level() == "DEBUG"
+
+    def test_options_takes_precedence_over_data(self):
+        """options beats data for CONF_LOG_LEVEL."""
+        from custom_components.ha_monitor.coordinator import HaMonitorCoordinator
+        from custom_components.ha_monitor.const import CONF_LOG_LEVEL
+
+        hass = _make_hass()
+        entry = MagicMock()
+        entry.options = {CONF_LOG_LEVEL: "CRITICAL"}
+        entry.data = {CONF_LOG_LEVEL: "DEBUG"}
+        mock_client = _make_mock_client()
+
+        coord = HaMonitorCoordinator(hass=hass, entry=entry, client=mock_client)
+        assert coord._min_log_level() == "CRITICAL"
+
+    def test_get_log_collector_uses_min_log_level(self):
+        """Lazily created LogCollector receives the configured min_log_level."""
+        from custom_components.ha_monitor.coordinator import HaMonitorCoordinator
+        from custom_components.ha_monitor.const import CONF_LOG_LEVEL
+
+        hass = _make_hass()
+        entry = MagicMock()
+        entry.options = {CONF_LOG_LEVEL: "ERROR"}
+        entry.data = {}
+        mock_client = _make_mock_client()
+
+        coord = HaMonitorCoordinator(hass=hass, entry=entry, client=mock_client)
+        collector = coord._get_log_collector()
+        assert collector._min_log_level == "ERROR"
 
 
 # ---------------------------------------------------------------------------

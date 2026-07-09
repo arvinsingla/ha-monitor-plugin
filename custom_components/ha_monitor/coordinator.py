@@ -17,8 +17,10 @@ from typing import TYPE_CHECKING
 from .const import (
     CONF_ENABLE_LOGS,
     CONF_ENABLE_METRICS,
+    CONF_LOG_LEVEL,
     DEFAULT_ENABLE_LOGS,
     DEFAULT_ENABLE_METRICS,
+    DEFAULT_LOG_LEVEL,
     DEFAULT_SCAN_INTERVAL,
 )
 
@@ -132,12 +134,23 @@ class HaMonitorCoordinator:
             )
         )
 
+    def _min_log_level(self) -> str:
+        """Return the configured minimum log level name (e.g. 'WARNING')."""
+        return str(
+            self.entry.options.get(
+                CONF_LOG_LEVEL,
+                self.entry.data.get(CONF_LOG_LEVEL, DEFAULT_LOG_LEVEL),
+            )
+        )
+
     def _get_log_collector(self) -> LogCollector:
         """Return the LogCollector, creating it lazily on first use."""
         if self._log_collector is None:
             from .log_collector import LogCollector
 
-            self._log_collector = LogCollector(self.hass)
+            self._log_collector = LogCollector(
+                self.hass, min_log_level=self._min_log_level()
+            )
         return self._log_collector
 
     async def _async_update_data(self) -> dict:
