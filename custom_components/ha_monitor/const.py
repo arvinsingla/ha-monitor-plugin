@@ -40,5 +40,8 @@ DEFAULT_ENABLE_COMMANDS = False
 CONF_LOG_LEVEL = "log_level"
 DEFAULT_LOG_LEVEL = "WARNING"
 
+# Coordinator data keys — used as keys in the dict returned by _async_update_data.
+KEY_INTEGRATIONS = "integrations"
+
 # Ordered list of standard log levels (ascending severity).
 LOG_LEVEL_OPTIONS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
