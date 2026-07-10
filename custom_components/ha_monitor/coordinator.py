@@ -15,13 +15,16 @@ from datetime import datetime, timezone, timedelta
 from typing import TYPE_CHECKING
 
 from .const import (
+    CONF_ENABLE_INTEGRATIONS,
     CONF_ENABLE_LOGS,
     CONF_ENABLE_METRICS,
     CONF_LOG_LEVEL,
+    DEFAULT_ENABLE_INTEGRATIONS,
     DEFAULT_ENABLE_LOGS,
     DEFAULT_ENABLE_METRICS,
     DEFAULT_LOG_LEVEL,
     DEFAULT_SCAN_INTERVAL,
+    KEY_INTEGRATIONS,
 )
 
 if TYPE_CHECKING:
@@ -29,6 +32,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .client import HaMonitorClient
+    from .integration_manager import IntegrationManager
     from .log_collector import LogCollector
 
 _LOGGER = logging.getLogger(__name__)
@@ -134,6 +138,17 @@ class HaMonitorCoordinator:
             )
         )
 
+    def _integrations_enabled(self) -> bool:
+        """Return True if the integration-management privacy toggle is on."""
+        return bool(
+            self.entry.options.get(
+                CONF_ENABLE_INTEGRATIONS,
+                self.entry.data.get(
+                    CONF_ENABLE_INTEGRATIONS, DEFAULT_ENABLE_INTEGRATIONS
+                ),
+            )
+        )
+
     def _min_log_level(self) -> str:
         """Return the configured minimum log level name (e.g. 'WARNING')."""
         return str(
@@ -159,9 +174,11 @@ class HaMonitorCoordinator:
         Privacy gates:
         - If CONF_ENABLE_METRICS is False, skips the metrics push entirely.
         - If CONF_ENABLE_LOGS is False, skips the log-forwarding push entirely.
+        - If CONF_ENABLE_INTEGRATIONS is False, skips integration enumeration.
         Each category is independently gated.
         """
         instance_id = self.entry.data.get("instance_id", "")
+        result: dict = {}
 
         # --- Metrics path ---
         if not self._metrics_enabled():
@@ -201,4 +218,21 @@ class HaMonitorCoordinator:
                     instance_id,
                 )
 
-        return {}
+        # --- Integrations path ---
+        if not self._integrations_enabled():
+            _LOGGER.debug(
+                "Integration management disabled for instance %s — skipping",
+                instance_id,
+            )
+        else:
+            from .integration_manager import IntegrationManager
+
+            entries = IntegrationManager.async_list_entries(self.hass)
+            result[KEY_INTEGRATIONS] = entries
+            _LOGGER.debug(
+                "Collected %d integration entries for instance %s",
+                len(entries),
+                instance_id,
+            )
+
+        return result
