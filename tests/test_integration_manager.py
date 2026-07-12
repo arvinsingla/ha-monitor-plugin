@@ -64,6 +64,9 @@ def _make_hass(entries: list[MagicMock] | None = None) -> MagicMock:
     # async_reload is a coroutine.
     hass.config_entries.async_reload = AsyncMock(return_value=None)
 
+    # async_set_disabled_by is a coroutine.
+    hass.config_entries.async_set_disabled_by = AsyncMock(return_value=None)
+
     return hass
 
 
@@ -92,6 +95,7 @@ def _make_mock_client() -> MagicMock:
     client = MagicMock()
     client.async_push_data = AsyncMock(return_value=None)
     client.async_push_logs = AsyncMock(return_value=None)
+    client.async_push_integrations = AsyncMock(return_value=None)
     return client
 
 
@@ -404,6 +408,166 @@ class TestIntegrationsPrivacyGate:
 
         coord = HaMonitorCoordinator(hass=hass, entry=entry, client=mock_client)
         assert coord._integrations_enabled() is True
+
+
+# ---------------------------------------------------------------------------
+# IntegrationManager.async_set_disabled_by
+# ---------------------------------------------------------------------------
+
+
+class TestAsyncSetDisabledBy:
+    @pytest.mark.asyncio
+    async def test_happy_path_enable(self):
+        """async_set_disabled_by with disabled_by=None enables the entry."""
+        from custom_components.ha_monitor.integration_manager import IntegrationManager
+
+        entry = _make_config_entry(entry_id="entry-001", domain="hue")
+        hass = _make_hass(entries=[entry])
+
+        result = await IntegrationManager.async_set_disabled_by(hass, "entry-001", None)
+
+        hass.config_entries.async_set_disabled_by.assert_awaited_once_with(
+            "entry-001", None
+        )
+        assert result == {"success": True, "entry_id": "entry-001"}
+
+    @pytest.mark.asyncio
+    async def test_happy_path_disable(self):
+        """async_set_disabled_by with disabled_by='user' disables the entry."""
+        from custom_components.ha_monitor.integration_manager import IntegrationManager
+
+        entry = _make_config_entry(entry_id="entry-002", domain="zwave_js")
+        hass = _make_hass(entries=[entry])
+
+        result = await IntegrationManager.async_set_disabled_by(
+            hass, "entry-002", "user"
+        )
+
+        hass.config_entries.async_set_disabled_by.assert_awaited_once_with(
+            "entry-002", "user"
+        )
+        assert result == {"success": True, "entry_id": "entry-002"}
+
+    @pytest.mark.asyncio
+    async def test_unknown_entry_id_returns_error(self):
+        """An unknown entry_id returns an error dict without calling async_set_disabled_by."""
+        from custom_components.ha_monitor.integration_manager import IntegrationManager
+
+        hass = _make_hass(entries=[])
+
+        result = await IntegrationManager.async_set_disabled_by(
+            hass, "nonexistent-id", None
+        )
+
+        hass.config_entries.async_set_disabled_by.assert_not_awaited()
+        assert result["success"] is False
+        assert "error" in result
+        assert "nonexistent-id" in result["error"]
+
+    @pytest.mark.asyncio
+    async def test_cannot_disable_own_domain(self):
+        """Attempting to disable the ha-monitor entry itself returns an error."""
+        from custom_components.ha_monitor.integration_manager import IntegrationManager
+
+        self_entry = _make_config_entry(entry_id="self-entry", domain=DOMAIN)
+        hass = _make_hass(entries=[self_entry])
+
+        result = await IntegrationManager.async_set_disabled_by(
+            hass, "self-entry", "user"
+        )
+
+        hass.config_entries.async_set_disabled_by.assert_not_awaited()
+        assert result["success"] is False
+        assert "ha-monitor" in result["error"]
+
+    @pytest.mark.asyncio
+    async def test_exception_returns_error(self):
+        """If async_set_disabled_by raises, the result is {"success": False, "error": ...}."""
+        from custom_components.ha_monitor.integration_manager import IntegrationManager
+
+        entry = _make_config_entry(entry_id="entry-003", domain="tuya")
+        hass = _make_hass(entries=[entry])
+        hass.config_entries.async_set_disabled_by = AsyncMock(
+            side_effect=RuntimeError("set_disabled_by failed")
+        )
+
+        result = await IntegrationManager.async_set_disabled_by(
+            hass, "entry-003", "user"
+        )
+
+        assert result["success"] is False
+        assert "set_disabled_by failed" in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# Coordinator: integrations backend push
+# ---------------------------------------------------------------------------
+
+
+class TestIntegrationsBackendPush:
+    @pytest.mark.asyncio
+    async def test_push_called_when_integrations_enabled(self):
+        """When integrations enabled, client.async_push_integrations is called once."""
+        other_entry = _make_config_entry(domain="hue")
+        coord, mock_client, _ = _make_coordinator(
+            enable_integrations=True, hass_entries=[other_entry]
+        )
+
+        await coord._async_update_data()
+
+        mock_client.async_push_integrations.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_push_not_called_when_integrations_disabled(self):
+        """When integrations disabled, client.async_push_integrations is NOT called."""
+        other_entry = _make_config_entry(domain="hue")
+        coord, mock_client, _ = _make_coordinator(
+            enable_integrations=False, hass_entries=[other_entry]
+        )
+
+        await coord._async_update_data()
+
+        mock_client.async_push_integrations.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_push_payload_contains_required_fields(self):
+        """Push payload contains instance_id, timestamp, integrations list, entry_count."""
+        other_entry = _make_config_entry(domain="hue")
+        coord, mock_client, _ = _make_coordinator(
+            enable_integrations=True, hass_entries=[other_entry]
+        )
+
+        await coord._async_update_data()
+
+        mock_client.async_push_integrations.assert_awaited_once()
+        call_args = mock_client.async_push_integrations.call_args
+        payload = call_args[0][0]
+
+        assert "instance_id" in payload
+        assert "timestamp" in payload
+        assert "integrations" in payload
+        assert "entry_count" in payload
+        assert isinstance(payload["integrations"], list)
+
+    @pytest.mark.asyncio
+    async def test_entry_count_matches_entries(self):
+        """entry_count in the payload matches the number of entries from async_list_entries."""
+        entries = [
+            _make_config_entry(domain="hue"),
+            _make_config_entry(domain="zwave_js"),
+            _make_config_entry(domain="tuya"),
+        ]
+        coord, mock_client, _ = _make_coordinator(
+            enable_integrations=True, hass_entries=entries
+        )
+
+        await coord._async_update_data()
+
+        call_args = mock_client.async_push_integrations.call_args
+        payload = call_args[0][0]
+
+        assert payload["entry_count"] == 3
+        assert len(payload["integrations"]) == 3
 
 
 # ---------------------------------------------------------------------------
