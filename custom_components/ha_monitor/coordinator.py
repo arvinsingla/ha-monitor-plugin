@@ -234,5 +234,12 @@ class HaMonitorCoordinator:
                 len(entries),
                 instance_id,
             )
+            integrations_payload = {
+                "instance_id": instance_id,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "integrations": entries,
+                "entry_count": len(entries),
+            }
+            await self.client.async_push_integrations(integrations_payload)
 
         return result

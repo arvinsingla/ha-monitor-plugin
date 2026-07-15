@@ -1,16 +1,15 @@
 """Integration management for the ha-monitor component.
 
-Provides read-only enumeration of config entries and the ability to reload
-a specific entry by ID.
+Provides read-only enumeration of config entries, the ability to reload
+a specific entry by ID, and the ability to enable/disable entries.
 
 Design notes:
 - hass.config_entries.async_entries() is synchronous and non-blocking; no
   executor dispatch is needed.
 - hass.config_entries.async_reload() is a coroutine; always awaited.
+- hass.config_entries.async_set_disabled_by() is a coroutine; always awaited.
 - The ha-monitor entry itself is excluded from the enumeration so the
-  component does not self-report.
-- enable/disable (async_set_disabled_by) is intentionally deferred to a
-  later version.
+  component does not self-report, and cannot be disabled via this manager.
 """
 
 from __future__ import annotations
@@ -86,6 +85,46 @@ class IntegrationManager:
         except Exception as exc:  # noqa: BLE001
             _LOGGER.error(
                 "ha-monitor: failed to reload entry %r: %s",
+                entry_id,
+                exc,
+            )
+            return {"success": False, "error": str(exc)}
+
+        return {"success": True, "entry_id": entry_id}
+
+    @staticmethod
+    async def async_set_disabled_by(
+        hass: HomeAssistant, entry_id: str, disabled_by: object
+    ) -> dict:
+        """Enable or disable a config entry by ID.
+
+        Pass ``disabled_by=None`` to enable an entry, or a ``ConfigEntryDisabler``
+        value to disable it.  The ha-monitor entry itself cannot be disabled
+        through this method.
+
+        Returns:
+            {"success": True, "entry_id": entry_id}  on success.
+            {"success": False, "error": "<message>"}  on failure.
+        """
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if entry is None:
+            _LOGGER.warning(
+                "ha-monitor: set_disabled_by requested for unknown entry_id %r — ignoring",
+                entry_id,
+            )
+            return {"success": False, "error": f"unknown entry_id: {entry_id!r}"}
+
+        if entry.domain == DOMAIN:
+            _LOGGER.warning(
+                "ha-monitor: refusing to disable the ha-monitor entry itself",
+            )
+            return {"success": False, "error": "cannot disable the ha-monitor entry itself"}
+
+        try:
+            await hass.config_entries.async_set_disabled_by(entry_id, disabled_by)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.error(
+                "ha-monitor: failed to set disabled_by for entry %r: %s",
                 entry_id,
                 exc,
             )
