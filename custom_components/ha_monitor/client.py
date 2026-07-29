@@ -17,6 +17,7 @@ _LOGGER = logging.getLogger(__name__)
 _METRICS_PATH = "/api/v1/metrics"
 _LOGS_PATH = "/api/v1/logs"
 _INTEGRATIONS_PATH = "/api/v1/integrations"
+_COMMANDS_PATH = "/api/v1/commands"
 
 
 class HaMonitorClient:
@@ -147,11 +148,59 @@ class HaMonitorClient:
             )
 
     async def async_get_commands(self) -> list:
-        """Retrieve pending commands from the backend.
+        """Fetch pending commands from the backend via an outbound HTTP GET.
 
-        Stub — returns an empty list until the commands path is implemented.
+        This is the *pull* side of the command channel: HA initiates the request
+        (outbound-only — the backend never calls in), authenticated with the
+        bearer token. The backend is a passive endpoint HA reads *from*.
+
+        The response is expected to be either a JSON array of command objects or
+        an object of the shape ``{"commands": [...]}``. The raw objects are
+        returned unvalidated; envelope/HMAC/nonce/allowlist validation happens in
+        the coordinator via ``command_validator``. This method never validates,
+        never executes, and never raises: on any error or unexpected shape it
+        logs and returns ``[]`` — a down or misbehaving backend must never
+        degrade Home Assistant.
         """
+        url = f"{self._backend_url}{_COMMANDS_PATH}"
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+
+        try:
+            async with self._session.get(url, headers=headers) as resp:
+                if resp.status < 200 or resp.status >= 300:
+                    _LOGGER.warning(
+                        "ha-monitor backend returned non-2xx status %s for commands "
+                        "(instance %s)",
+                        resp.status,
+                        self._instance_id,
+                    )
+                    return []
+                body = await resp.json()
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.warning(
+                "async_get_commands failed for instance %s: %s",
+                self._instance_id,
+                exc,
+            )
+            return []
+
+        if isinstance(body, dict):
+            body = body.get("commands", [])
+        if not isinstance(body, list):
+            _LOGGER.warning(
+                "ha-monitor commands response was not a list for instance %s "
+                "(got %s) — ignoring",
+                self._instance_id,
+                type(body).__name__,
+            )
+            return []
+
         _LOGGER.debug(
-            "async_get_commands called (stub) for instance %s", self._instance_id
+            "async_get_commands fetched %d raw command(s) for instance %s",
+            len(body),
+            self._instance_id,
         )
-        return []
+        return body
