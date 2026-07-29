@@ -1,0 +1,22 @@
+name: Blocking-I/O Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  blocking-io:
+    name: blocking-io lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Check for blocking I/O violations
+        run: python scripts/check_blocking_io.py
